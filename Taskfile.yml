@@ -1,0 +1,72 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+
+version: "3"
+
+vars:
+  PROJECT_ID: "gemini-test-471113"
+  REGION: "europe-southwest1"
+  REPOSITORY: "jenkins-repository"
+  IMAGE_NAME: "jenkins-image"
+  TAG: "v1"
+  CLUSTER_NAME: "my-cluster"
+  ZONE: "europe-southwest1-b"
+
+tasks:
+  up:
+    desc: Levantar el contenedor de Jenkins localmente
+    cmds:
+      - docker run -d --name jenkins -p 8080:8080 -p 50000:50000 -v jenkins_home:/var/jenkins_home jenkins/jenkins:lts-jdk21
+
+  create-repo:
+    desc: Crear el repositorio en Artifact Registry si no existe
+    cmds:
+      - >
+        gcloud artifacts repositories describe {{.REPOSITORY}} --location={{.REGION}} --project={{.PROJECT_ID}} >/dev/null 2>&1 ||
+        gcloud artifacts repositories create {{.REPOSITORY}}
+        --repository-format=docker
+        --location={{.REGION}}
+        --project={{.PROJECT_ID}}
+        --description="Repositorio Docker para Jenkins"
+
+  create-cluster:
+    desc: Crear el clúster de GKE en Google Cloud
+    cmds:
+      - >
+        gcloud container clusters describe {{.CLUSTER_NAME}} --zone={{.ZONE}} --project={{.PROJECT_ID}} >/dev/null 2>&1 ||
+        gcloud container clusters create {{.CLUSTER_NAME}}
+        --zone {{.ZONE}}
+        --project {{.PROJECT_ID}}
+        --num-nodes 1
+        --machine-type e2-standard-2
+        --enable-autoscaling --min-nodes 1 --max-nodes 3
+
+  auth:
+    desc: Autenticar Podman y conectar kubectl al clúster de GKE
+    deps: [create-repo, create-cluster]
+    cmds:
+      - gcloud auth configure-docker {{.REGION}}-docker.pkg.dev
+      - gcloud auth print-access-token | podman login -u oauth2accesstoken --password-stdin {{.REGION}}-docker.pkg.dev
+      - gcloud container clusters get-credentials {{.CLUSTER_NAME}} --zone {{.ZONE}} --project {{.PROJECT_ID}}
+
+  build-push:
+    desc: Construir y subir la imagen a Artifact Registry para GKE (amd64)
+    deps: [auth]
+    cmds:
+      - podman build --platform linux/amd64 -t {{.REGION}}-docker.pkg.dev/{{.PROJECT_ID}}/{{.REPOSITORY}}/{{.IMAGE_NAME}}:{{.TAG}} .
+      - podman push {{.REGION}}-docker.pkg.dev/{{.PROJECT_ID}}/{{.REPOSITORY}}/{{.IMAGE_NAME}}:{{.TAG}}
+
+  deploy:
+    desc: Crear infraestructura, generar ficheros, construir la imagen y desplegar en GKE
+    deps: [build-push]
+    cmds:
+      - kubectl apply -f k8s/rbac.yaml
+      - kubectl apply -f k8s/persistent-volume.yaml
+      - kubectl apply -f k8s/deployment.yaml
+      - kubectl apply -f k8s/service.yaml
+      - kubectl get svc jenkins-service --watch
+
+  cluster-down:
+    desc: Eliminar el clúster de GKE y el repositorio para evitar costes
+    cmds:
+      - gcloud container clusters delete {{.CLUSTER_NAME}} --zone {{.ZONE}} --project {{.PROJECT_ID}} --quiet
+      - gcloud artifacts repositories delete {{.REPOSITORY}} --location {{.REGION}} --project {{.PROJECT_ID}} --quiet
