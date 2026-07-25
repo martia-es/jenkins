@@ -1,8 +1,7 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: jenkins
-  namespace: default
+  name: jenkins-deployment
 spec:
   replicas: 1
   selector:
@@ -13,25 +12,28 @@ spec:
       labels:
         app: jenkins
     spec:
+      serviceAccountName: jenkins
+
+      securityContext:
+        fsGroup: 1000
+
       containers:
         - name: jenkins
-          image: REGION-docker.pkg.dev/PROJECT_ID/REPOSITORY/jenkins-custom:IMAGE_TAG
+          image: europe-southwest1-docker.pkg.dev/gemini-test-471113/jenkins-repository/jenkins-image:v1
+
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+
           ports:
             - containerPort: 8080
-              name: http
             - containerPort: 50000
-              name: agent
-          resources:
-            requests:
-              cpu: "500m"
-              memory: "1Gi"
-            limits:
-              cpu: "2"
-              memory: "2Gi"
+
           volumeMounts:
-            - name: jenkins-storage
+            - name: jenkins-persistent-storage
               mountPath: /var/jenkins_home
+
       volumes:
-        - name: jenkins-storage
+        - name: jenkins-persistent-storage
           persistentVolumeClaim:
-            claimName: jenkins-pvc
+            claimName: jenkins-pv-claim
